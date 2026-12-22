@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -140,18 +141,53 @@ public class ContentSharingServlet extends HttpServlet {
      */
     private static final String EDIT_FILES_PREFIX = "/files/" + Constants.EDIT_WORKSPACE;
 
+    /** The same files as a visitor of the site reads them. */
+    private static final String LIVE_FILES_PREFIX = "/files/" + Constants.LIVE_WORKSPACE;
+
+    /** Where the files a module ships are kept, a template set's logo for one. */
+    private static final String MODULES_ROOT = "/modules/";
+
+    /**
+     * One character of a file address. {@code &} is not one: Jahia writes it {@code %26}, so in
+     * markup it starts an entity, usually the {@code &quot;} that ends the address.
+     */
+    private static final String URL_CHAR = "[^\"'()\\s?#<>\\\\&]";
+
+    /**
+     * An apostrophe, as itself or as an entity, that belongs to a file name. Jahia leaves it
+     * unescaped, so it is told from a closing quote by what follows: a name goes on with a letter,
+     * a digit or an escape, whereas a closing quote is followed by a space or by punctuation.
+     */
+    private static final String APOSTROPHE = "(?:'|&#0?39;|&#[xX]27;|&apos;)(?=[A-Za-z0-9%])";
+
+    /** Address characters, with the apostrophes that belong to the name. */
+    private static final String URL_CHARS = URL_CHAR + "*+(?:" + APOSTROPHE + URL_CHAR + "*+)*+";
+
     /**
      * A file URL in a review rendering, with the sizing query Jahia may have appended.
+     *
+     * <p>Jahia leaves parentheses unescaped as well. They are taken in pairs, so that
+     * {@code photo(1).png} is read whole while the one closing a CSS {@code url(...)} still ends
+     * the address.</p>
      *
      * <p>The query is part of the match so that it is consumed: left behind it would follow the
      * address this is replaced with, where a second {@code ?} is just another character of the
      * last parameter's value, and the signature would never match.</p>
      */
     private static final Pattern EDIT_FILE_URL = Pattern.compile(
-            Pattern.quote(EDIT_FILES_PREFIX) + "(/[^\"'()\\s?#<>\\\\]+)(\\?[^\"'()\\s#<>\\\\]*)?");
+            Pattern.quote(EDIT_FILES_PREFIX)
+                    + "(/" + URL_CHARS + "(?:\\(" + URL_CHARS + "\\)" + URL_CHARS + ")*+)"
+                    + "(\\?(?:[^\"'()\\s#<>\\\\&]|&(?!quot;|apos;|#))*+)?");
 
-    /** Shape of a repository path this endpoint will look a file up at. */
-    private static final Pattern ASSET_PATH = Pattern.compile("/sites/[A-Za-z0-9._\\-]+/[A-Za-z0-9._\\-/%@ ()+,'\u00c0-\u024f]+");
+    /** The entities {@link #APOSTROPHE} accepts. */
+    private static final Pattern APOSTROPHE_ENTITY = Pattern.compile("&#0?39;|&#[xX]27;|&apos;");
+
+    /**
+     * Shape of a repository path this endpoint will look a file up at: anything a file name can
+     * hold, less control characters and the characters JCR reserves.
+     */
+    private static final Pattern ASSET_PATH =
+            Pattern.compile("/sites/[A-Za-z0-9._\\-]+/[^\\p{Cc}:\\[\\]|*\\\\]+");
 
     private static final String HMAC = "HmacSHA256";
 
@@ -342,7 +378,7 @@ public class ContentSharingServlet extends HttpServlet {
      */
     private void serveAsset(String assetPath, String signature, String canonicalType,
             String contentKey, Locale locale, HttpServletResponse response) throws IOException {
-        if (!ASSET_PATH.matcher(assetPath).matches() || assetPath.contains("..")) {
+        if (!isAssetPath(assetPath)) {
             LOGGER.debug("Rejecting asset request: malformed path");
             sendNotFound(response);
             return;
@@ -384,6 +420,11 @@ public class ContentSharingServlet extends HttpServlet {
         }
     }
 
+    /** {@code true} when {@code path} has the shape of a file of a site, with no way out of it. */
+    static boolean isAssetPath(String path) {
+        return ASSET_PATH.matcher(path).matches() && !path.contains("..");
+    }
+
     /**
      * The file at {@code assetPath}, when it is a file and it belongs to the same site as the
      * shared node. {@code null} otherwise, which the caller answers as a miss.
@@ -416,6 +457,9 @@ public class ContentSharingServlet extends HttpServlet {
      * in {@code srcset}, in inline {@code url()} and in the data a client island hydrates from,
      * and all of them have to be reachable for the page to look like the page.</p>
      *
+     * <p>A file shipped by a module belongs to no site, so the endpoint would refuse it. It is no
+     * draft either: visitors read it in the live workspace, and its address is pointed there.</p>
+     *
      * <p>Any sizing query Jahia appended is dropped, so the reviewer gets the file as stored
      * rather than a resized variant.</p>
      */
@@ -423,7 +467,12 @@ public class ContentSharingServlet extends HttpServlet {
         Matcher matcher = EDIT_FILE_URL.matcher(markup);
         StringBuilder out = new StringBuilder(markup.length());
         while (matcher.find()) {
-            String path = matcher.group(1);
+            if (matcher.group(1).startsWith(MODULES_ROOT)) {
+                String address = matcher.group().substring(EDIT_FILES_PREFIX.length());
+                matcher.appendReplacement(out, Matcher.quoteReplacement(LIVE_FILES_PREFIX + address));
+                continue;
+            }
+            String path = repositoryPath(matcher.group(1));
             String replacement;
             try {
                 replacement = "/modules/share?c=" + URLEncoder.encode(contentKey, StandardCharsets.UTF_8.name())
@@ -437,6 +486,26 @@ public class ContentSharingServlet extends HttpServlet {
         }
         matcher.appendTail(out);
         return out.toString();
+    }
+
+    /**
+     * The repository path a file address in the markup stands for.
+     *
+     * <p>Jahia percent-encodes the path when it builds the address. The {@code asset} parameter
+     * carries the path itself, encoded once for the query string: encoding the address as found
+     * would escape it twice, and the file would be looked up under its escaped name.</p>
+     */
+    private static String repositoryPath(String addressPath) {
+        String path = APOSTROPHE_ENTITY.matcher(addressPath).replaceAll("'");
+        try {
+            // URLDecoder reads "+" as a space, which it is only in a query string.
+            return URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8.name());
+        } catch (IllegalArgumentException e) {
+            // A template wrote the path without escaping it, and the name holds a bare "%".
+            return path;
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalStateException("UTF-8 is always available", e);
+        }
     }
 
     /**

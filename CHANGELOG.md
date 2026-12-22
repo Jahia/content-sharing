@@ -6,6 +6,17 @@ All notable changes to this module are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- An image or file whose name or folder holds a space, an accent, an ampersand, an apostrophe or
+  parentheses did not load in a review rendering. Its address was escaped twice, or cut at the
+  apostrophe or parenthesis, so the file was looked up under a name that does not exist.
+- A file address written inside an HTML-escaped value (`&quot;` or `&#x27;` around it, as in the
+  data of a client island or an inline style) took the closing entity with it and did not load.
+- An image shipped by a module, such as a template set's logo, did not load in a review rendering:
+  the endpoint serves files of the shared content's site only. It is now read from live, as a
+  visitor of the site reads it.
+
 ## 2.5.4 - 2026-11-23
 
 ### Fixed
