@@ -112,6 +112,10 @@ module.exports = (env, argv) => {
             new ModuleFederationPlugin(getModuleFederationConfig(packageJson, {
                 remotes: {
                     '@jahia/app-shell': 'appShellRemote'
+                },
+                // The host's i18next instance, whatever its version: never bundled, so not a dependency.
+                shared: {
+                    i18next: {import: false, singleton: true, requiredVersion: false}
                 }
             })),
             new CleanWebpackPlugin({

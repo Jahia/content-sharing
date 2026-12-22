@@ -6,6 +6,14 @@ All notable changes to this module are documented here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- The back-office screens use the translation library of the jContent they run in, whatever its
+  version, and no longer list a copy of their own among the module's dependencies: it was never
+  shipped, since jContent always provides it.
+- Build and test tools updated: `eslint-plugin-sonarjs` 4.2.3, and the latest patch releases of
+  `cross-spawn`, `vite`, `minimatch` and `terser`. The built module is unchanged by them.
+
 ## 2.5.5 - 2026-12-22
 
 ### Fixed
